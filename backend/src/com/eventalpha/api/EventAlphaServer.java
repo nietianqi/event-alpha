@@ -32,7 +32,7 @@ public class EventAlphaServer {
     }
 
     private void registerContexts() {
-        httpServer.createContext("/", this::handleIndex);
+        httpServer.createContext("/", exchange -> withErrorHandling(exchange, this::handleIndex));
         httpServer.createContext("/api/health", exchange -> withErrorHandling(exchange, this::handleHealth));
         httpServer.createContext("/api/dashboard", exchange -> withErrorHandling(exchange, this::handleDashboard));
         httpServer.createContext("/api/events", exchange -> withErrorHandling(exchange, this::handleEvents));
@@ -47,8 +47,9 @@ public class EventAlphaServer {
         if (handleOptions(exchange)) {
             return;
         }
+        enforceGet(exchange);
         if (!"/".equals(exchange.getRequestURI().getPath())) {
-            sendJson(exchange, 404, Map.of("message", "Not found"));
+            sendJson(exchange, 404, errorBody("Not found", exchange.getRequestURI().getPath()));
             return;
         }
         sendJson(exchange, 200, Map.of(
@@ -64,7 +65,8 @@ public class EventAlphaServer {
                         "/api/watchlist",
                         "/api/brief",
                         "/api/alerts",
-                        "/api/templates"
+                        "/api/templates",
+                        "/api/events?limit=20&offset=0&sortBy=score&sortDir=desc"
                 )
         ));
     }
@@ -93,12 +95,15 @@ public class EventAlphaServer {
             if (event.isPresent()) {
                 sendJson(exchange, 200, event.get());
             } else {
-                sendJson(exchange, 404, Map.of("message", "Event not found", "eventId", eventId));
+                sendJson(exchange, 404, Map.of(
+                        "message", "Event not found",
+                        "eventId", eventId
+                ));
             }
             return;
         }
 
-        sendJson(exchange, 404, Map.of("message", "Not found"));
+        sendJson(exchange, 404, errorBody("Not found", path));
     }
 
     private void handleCalendar(HttpExchange exchange) throws IOException {
@@ -132,11 +137,14 @@ public class EventAlphaServer {
                 return;
             }
             handler.handle(exchange);
+        } catch (IllegalArgumentException exception) {
+            sendJson(exchange, 400, errorBody(exception.getMessage(), exchange.getRequestURI().getPath()));
         } catch (MethodNotAllowedException exception) {
-            sendJson(exchange, 405, Map.of("message", exception.getMessage()));
+            sendJson(exchange, 405, errorBody(exception.getMessage(), exchange.getRequestURI().getPath()));
         } catch (Exception exception) {
             sendJson(exchange, 500, Map.of(
                     "message", "Unexpected server error",
+                    "path", exchange.getRequestURI().getPath(),
                     "detail", exception.getMessage() == null ? "n/a" : exception.getMessage()
             ));
         } finally {
@@ -193,6 +201,13 @@ public class EventAlphaServer {
 
     private String decode(String value) {
         return URLDecoder.decode(value, StandardCharsets.UTF_8);
+    }
+
+    private Map<String, Object> errorBody(String message, String path) {
+        return Map.of(
+                "message", message == null ? "Bad request" : message,
+                "path", path
+        );
     }
 
     @FunctionalInterface

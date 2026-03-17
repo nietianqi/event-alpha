@@ -90,8 +90,13 @@ public class PlatformService {
         String categoryFilter = normalize(filters.get("category"));
         String ratingFilter = normalize(filters.get("rating"));
         String query = normalize(filters.get("query"));
+        String sortBy = normalize(filters.get("sortBy"));
+        String sortDir = normalize(filters.get("sortDir"));
+        int limit = parseBoundedInt(filters.get("limit"), 20, 1, 100, "limit");
+        int offset = parseBoundedInt(filters.get("offset"), 0, 0, Integer.MAX_VALUE, "offset");
 
-        List<Map<String, Object>> items = events.stream()
+        Comparator<EventSignal> comparator = buildEventComparator(sortBy, sortDir);
+        List<EventSignal> filteredEvents = events.stream()
                 .filter(event -> marketFilter == null || "ALL".equalsIgnoreCase(marketFilter) || event.market().code().equalsIgnoreCase(marketFilter))
                 .filter(event -> categoryFilter == null || "ALL".equalsIgnoreCase(categoryFilter) || event.category().code().equalsIgnoreCase(categoryFilter))
                 .filter(event -> ratingFilter == null || "ALL".equalsIgnoreCase(ratingFilter) || event.scoreBreakdown().rating().code().equalsIgnoreCase(ratingFilter))
@@ -99,14 +104,29 @@ public class PlatformService {
                         || containsIgnoreCase(event.ticker(), query)
                         || containsIgnoreCase(event.eventType(), query)
                         || containsIgnoreCase(event.summary(), query))
-                .sorted(Comparator.comparingInt((EventSignal event) -> event.scoreBreakdown().total()).reversed()
-                        .thenComparing(EventSignal::publishedAt, Comparator.reverseOrder()))
+                .sorted(comparator)
+                .toList();
+
+        int total = filteredEvents.size();
+        int fromIndex = Math.min(offset, total);
+        int toIndex = Math.min(fromIndex + limit, total);
+        List<Map<String, Object>> items = filteredEvents.subList(fromIndex, toIndex).stream()
                 .map(EventSignal::toMap)
                 .toList();
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("items", items);
-        payload.put("total", items.size());
+        payload.put("total", total);
+        payload.put("paging", Map.of(
+                "limit", limit,
+                "offset", offset,
+                "returned", items.size(),
+                "hasNext", toIndex < total
+        ));
+        payload.put("sort", Map.of(
+                "sortBy", resolveSortBy(sortBy),
+                "sortDir", resolveSortDir(sortDir)
+        ));
         payload.put("facets", Map.of(
                 "markets", List.of(
                         option("ALL", "全部市场"),
@@ -252,5 +272,59 @@ public class PlatformService {
             return null;
         }
         return value.trim();
+    }
+
+    private Comparator<EventSignal> buildEventComparator(String sortBy, String sortDir) {
+        Comparator<EventSignal> comparator;
+        String resolvedSortBy = resolveSortBy(sortBy);
+        String resolvedSortDir = resolveSortDir(sortDir);
+
+        if ("time".equalsIgnoreCase(resolvedSortBy)) {
+            comparator = Comparator.comparing(EventSignal::publishedAt);
+        } else {
+            comparator = Comparator.comparingInt((EventSignal event) -> event.scoreBreakdown().total())
+                    .thenComparing(EventSignal::publishedAt);
+        }
+
+        if ("desc".equalsIgnoreCase(resolvedSortDir)) {
+            comparator = comparator.reversed();
+        }
+        return comparator;
+    }
+
+    private int parseBoundedInt(String raw, int fallback, int min, int max, String field) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        int parsed;
+        try {
+            parsed = Integer.parseInt(raw.trim());
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException(field + " must be an integer");
+        }
+        if (parsed < min || parsed > max) {
+            throw new IllegalArgumentException(field + " must be between " + min + " and " + max);
+        }
+        return parsed;
+    }
+
+    private String resolveSortBy(String sortBy) {
+        if (sortBy == null) {
+            return "score";
+        }
+        if ("score".equalsIgnoreCase(sortBy) || "time".equalsIgnoreCase(sortBy)) {
+            return sortBy.toLowerCase(Locale.ROOT);
+        }
+        throw new IllegalArgumentException("sortBy must be score or time");
+    }
+
+    private String resolveSortDir(String sortDir) {
+        if (sortDir == null) {
+            return "desc";
+        }
+        if ("asc".equalsIgnoreCase(sortDir) || "desc".equalsIgnoreCase(sortDir)) {
+            return sortDir.toLowerCase(Locale.ROOT);
+        }
+        throw new IllegalArgumentException("sortDir must be asc or desc");
     }
 }

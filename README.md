@@ -14,7 +14,7 @@
 
 - `GET /api/health`
 - `GET /api/dashboard`
-- `GET /api/events`
+- `GET /api/events`（支持 `limit / offset / sortBy / sortDir`）
 - `GET /api/events/{id}`
 - `GET /api/calendar`
 - `GET /api/watchlist`
@@ -86,3 +86,7 @@ frontend/
 - 当前版本使用内置样本数据，方便先验证产品结构、交互和筛选逻辑。
 - 数据源接口层已经按美国、日本、中国、香港四市场统一字段设计，后续可逐步接入 EDGAR、TDnet、HKEXnews、巨潮 / 交易所公告。
 - MVP 刻意避免个性化投资建议表达，定位为研究工具、事件雷达与提醒平台。
+
+## 模型审阅文档
+
+- 给其他模型审阅用的说明文档：`docs/model-review-brief.md`

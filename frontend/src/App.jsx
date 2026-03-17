@@ -13,16 +13,46 @@ const INITIAL_FILTERS = {
   category: 'ALL',
   rating: 'ALL',
   query: '',
+  sortBy: 'score',
+  sortDir: 'desc',
+  limit: '12',
+  offset: '0',
 };
 
 const EMPTY_DATA = {
   items: [],
+  total: 0,
+  paging: {
+    limit: 12,
+    offset: 0,
+    returned: 0,
+    hasNext: false,
+  },
+  sort: {
+    sortBy: 'score',
+    sortDir: 'desc',
+  },
   facets: {
     markets: [],
     categories: [],
     ratings: [],
   },
 };
+
+function useDebouncedValue(value, delayMs) {
+  const [debouncedValue, setDebouncedValue] = useState(value);
+
+  useEffect(() => {
+    const timerId = setTimeout(() => setDebouncedValue(value), delayMs);
+    return () => clearTimeout(timerId);
+  }, [value, delayMs]);
+
+  return debouncedValue;
+}
+
+function isAbortError(error) {
+  return error && error.name === 'AbortError';
+}
 
 export default function App() {
   const [dashboard, setDashboard] = useState(null);
@@ -40,17 +70,26 @@ export default function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const debouncedQuery = useDebouncedValue(filters.query, 300);
+
+  const requestFilters = useMemo(
+    () => ({ ...filters, query: debouncedQuery }),
+    [filters, debouncedQuery]
+  );
+
   useEffect(() => {
+    const controller = new AbortController();
+
     async function loadInitialData() {
       try {
         setLoading(true);
         const [dashboardData, calendarData, watchlistData, briefData, alertsData, templatesData] = await Promise.all([
-          api.getDashboard(),
-          api.getCalendar(),
-          api.getWatchlist(),
-          api.getBrief(),
-          api.getAlerts(),
-          api.getTemplates(),
+          api.getDashboard(controller.signal),
+          api.getCalendar(controller.signal),
+          api.getWatchlist(controller.signal),
+          api.getBrief(controller.signal),
+          api.getAlerts(controller.signal),
+          api.getTemplates(controller.signal),
         ]);
         setDashboard(dashboardData);
         setCalendar(calendarData);
@@ -58,21 +97,27 @@ export default function App() {
         setBrief(briefData);
         setAlerts(alertsData);
         setTemplates(templatesData);
+        setError('');
       } catch (requestError) {
-        setError(requestError.message || '初始化数据加载失败');
+        if (!isAbortError(requestError)) {
+          setError(requestError.message || 'Failed to load dashboard data');
+        }
       } finally {
         setLoading(false);
       }
     }
 
     loadInitialData();
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+
     async function loadEvents() {
       try {
         setEventsLoading(true);
-        const payload = await api.getEvents(filters);
+        const payload = await api.getEvents(requestFilters, controller.signal);
         setEventsPayload(payload);
         setSelectedEventId((currentId) => {
           if (currentId && payload.items.some((item) => item.id === currentId)) {
@@ -80,34 +125,45 @@ export default function App() {
           }
           return payload.items[0]?.id ?? null;
         });
+        setError('');
       } catch (requestError) {
-        setError(requestError.message || '事件流加载失败');
+        if (!isAbortError(requestError)) {
+          setError(requestError.message || 'Failed to load event feed');
+        }
       } finally {
         setEventsLoading(false);
       }
     }
 
     loadEvents();
-  }, [filters]);
+    return () => controller.abort();
+  }, [requestFilters]);
 
   useEffect(() => {
+    if (!selectedEventId) {
+      setSelectedEvent(null);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
     async function loadEventDetail() {
-      if (!selectedEventId) {
-        setSelectedEvent(null);
-        return;
-      }
       try {
         setDetailLoading(true);
-        const detail = await api.getEvent(selectedEventId);
+        const detail = await api.getEvent(selectedEventId, controller.signal);
         setSelectedEvent(detail);
+        setError('');
       } catch (requestError) {
-        setError(requestError.message || '事件详情加载失败');
+        if (!isAbortError(requestError)) {
+          setError(requestError.message || 'Failed to load event detail');
+        }
       } finally {
         setDetailLoading(false);
       }
     }
 
     loadEventDetail();
+    return () => controller.abort();
   }, [selectedEventId]);
 
   const selectedSummary = useMemo(
@@ -116,6 +172,53 @@ export default function App() {
   );
 
   const currentEvent = selectedEvent ?? selectedSummary;
+
+  function handleFiltersChange(patch) {
+    setFilters((current) => {
+      const next = { ...current, ...patch };
+      const touchedMainFilters =
+        patch.market !== undefined ||
+        patch.category !== undefined ||
+        patch.rating !== undefined ||
+        patch.query !== undefined ||
+        patch.sortBy !== undefined ||
+        patch.sortDir !== undefined ||
+        patch.limit !== undefined;
+
+      if (touchedMainFilters && patch.offset === undefined) {
+        next.offset = '0';
+      }
+      return next;
+    });
+  }
+
+  function goToPreviousPage() {
+    setFilters((current) => {
+      const limit = Number.parseInt(current.limit, 10) || 12;
+      const offset = Number.parseInt(current.offset, 10) || 0;
+      return {
+        ...current,
+        offset: String(Math.max(0, offset - limit)),
+      };
+    });
+  }
+
+  function goToNextPage() {
+    setFilters((current) => {
+      const limit = Number.parseInt(current.limit, 10) || 12;
+      const offset = Number.parseInt(current.offset, 10) || 0;
+      return {
+        ...current,
+        offset: String(offset + limit),
+      };
+    });
+  }
+
+  function resetFilters() {
+    setFilters(INITIAL_FILTERS);
+  }
+
+  const paging = eventsPayload.paging ?? EMPTY_DATA.paging;
 
   return (
     <div className="app-shell">
@@ -126,8 +229,8 @@ export default function App() {
       <div className="section-block">
         <div className="section-title-row">
           <div>
-            <p className="eyebrow">四市场面板</p>
-            <h2>事件总览</h2>
+            <p className="eyebrow">Market Overview</p>
+            <h2>Event Summary</h2>
           </div>
           <div className="chip-row">
             {dashboard?.modules?.map((module) => (
@@ -149,18 +252,20 @@ export default function App() {
       <div className="section-block">
         <div className="section-title-row align-start">
           <div>
-            <p className="eyebrow">核心 Feed</p>
-            <h2>事件流</h2>
+            <p className="eyebrow">Core Feed</p>
+            <h2>Event Stream</h2>
           </div>
           <p className="section-copy">
-            统一字段输出市场、代码、事件类型、来源、方向、置信度、风险标签和评分结果。
+            Unified fields for market, ticker, event type, source, direction, confidence, risk tags, and score.
           </p>
         </div>
 
         <EventFilters
           facets={eventsPayload.facets}
           filters={filters}
-          onChange={setFilters}
+          total={eventsPayload.total}
+          onChange={handleFiltersChange}
+          onReset={resetFilters}
         />
 
         <div className="events-layout">
@@ -169,6 +274,10 @@ export default function App() {
             selectedEventId={selectedEventId}
             onSelect={setSelectedEventId}
             loading={eventsLoading}
+            total={eventsPayload.total}
+            paging={paging}
+            onPreviousPage={goToPreviousPage}
+            onNextPage={goToNextPage}
           />
           <EventDetailCard event={currentEvent} loading={detailLoading} />
         </div>
