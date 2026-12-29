@@ -3,10 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Event Alpha</title>
+    <title>Event Alpha：上市公司公告事件整理、筛选与提醒</title>
+    <meta name="description" content="把上市公司官方公告整理成可筛选、可提醒的事件：并购要约、股份回购、业绩、融资和股东变动，每条附官方原文链接。" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Event Alpha" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:title" content="Event Alpha：上市公司公告事件整理、筛选与提醒" />
+    <meta property="og:description" content="并购要约、股份回购、业绩、融资和股东变动，每条附官方原文链接。" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4fd7'/%3E%3Cpath d='M9 9h14M9 16h9M9 23h14' stroke='white' stroke-width='3'/%3E%3C/svg%3E" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shown until the app starts, and to search engines that do not run scripts. -->
+    <div id="root">
+      <main class="mx-auto w-full max-w-[1440px] px-4 py-5">
+        <h1 class="text-xl font-semibold">Event Alpha：上市公司公告事件</h1>
+        <p class="mt-2 text-muted">把上市公司官方公告整理成可筛选、可提醒的事件，每条附官方原文链接。</p>
+        <nav aria-label="公告分类" class="mt-4 flex flex-wrap gap-4">
+          <a class="text-accent" href="/events">最新公告</a>
+          <a class="text-accent" href="/types/m-and-a">并购与要约</a>
+          <a class="text-accent" href="/types/buyback">股份回购</a>
+          <a class="text-accent" href="/types/earnings">财报与指引</a>
+          <a class="text-accent" href="/types/shareholder">股东变动</a>
+        </nav>
+      </main>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

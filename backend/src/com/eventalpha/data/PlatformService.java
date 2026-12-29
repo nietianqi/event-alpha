@@ -1,12 +1,29 @@
 package com.eventalpha.data;
 
-import com.eventalpha.model.CalendarItem;
+import com.eventalpha.billing.PlanTier;
+import com.eventalpha.billing.SourceLicences;
+import com.eventalpha.config.AppConfig;
+import com.eventalpha.data.source.CninfoAnnouncementCollector;
+import com.eventalpha.data.source.ExternalEventCollector;
+import com.eventalpha.data.source.IngestionService;
+import com.eventalpha.data.source.JpxTdnetCollector;
+import com.eventalpha.data.source.LegacySnapshotImporter;
+import com.eventalpha.data.source.SecEdgarAtomCollector;
+import com.eventalpha.data.store.EventHistoryStore;
 import com.eventalpha.model.EventCategory;
 import com.eventalpha.model.EventSignal;
 import com.eventalpha.model.Market;
+import com.eventalpha.model.Rating;
 import com.eventalpha.model.StrategyTemplate;
-import com.eventalpha.model.WatchlistItem;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.time.Clock;
+import java.time.DateTimeException;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -14,317 +31,379 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
-public class PlatformService {
-    private final List<EventSignal> events;
-    private final List<CalendarItem> calendarItems;
-    private final List<WatchlistItem> watchlistItems;
-    private final List<StrategyTemplate> strategyTemplates;
-
-    public PlatformService() {
-        this.events = new ArrayList<>(SeedData.eventSignals());
-        this.calendarItems = new ArrayList<>(SeedData.calendarItems());
-        this.watchlistItems = new ArrayList<>(SeedData.watchlistItems());
-        this.strategyTemplates = new ArrayList<>(SeedData.strategyTemplates());
-    }
-
-    public Map<String, Object> getDashboard() {
-        List<EventSignal> sortedEvents = events.stream()
-                .sorted(Comparator.comparingInt((EventSignal event) -> event.scoreBreakdown().total()).reversed())
-                .toList();
-
-        int totalEvents = events.size();
-        int highPriority = (int) events.stream().filter(event -> event.scoreBreakdown().total() >= 72).count();
-        int tradableWindow = (int) events.stream().filter(event -> event.scoreBreakdown().total() >= 80).count();
-        int watchlistHits = (int) events.stream()
-                .filter(event -> watchlistItems.stream().anyMatch(item -> item.ticker().equalsIgnoreCase(event.ticker())))
-                .count();
-
-        Map<EventCategory, Long> categoryCounts = events.stream()
-                .collect(Collectors.groupingBy(EventSignal::category, LinkedHashMap::new, Collectors.counting()));
-
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("platform", Map.of(
-                "name", "Event Alpha",
-                "tagline", "跨中美日港的事件驱动研究与预警平台",
-                "positioning", "先做研究工具、事件雷达与提醒，不做个性化荐股。",
-                "complianceNote", "MVP 仅提供公开披露聚合、事件分类、评分与历史统计，不构成投资建议。"
-        ));
-        payload.put("heroMetrics", List.of(
-                metric("今日新增事件", totalEvents, "四市场统一标准化"),
-                metric("高优先级事件", highPriority, "A/B 级机会池"),
-                metric("可交易窗口", tradableWindow, "适合继续跟踪"),
-                metric("命中自选股", watchlistHits, "与提醒规则联动")
-        ));
-        payload.put("marketCards", List.of(
-                marketCard(Market.US, "8-K / 13D / Form 4"),
-                marketCard(Market.JP, "TDnet / 回购 / 股东还元"),
-                marketCard(Market.CN, "可转债 / 重组 / 异动"),
-                marketCard(Market.HK, "私有化 / 盈警 / 配售")
-        ));
-        payload.put("categoryBreakdown", categoryCounts.entrySet().stream()
-                .map(entry -> Map.of(
-                        "code", entry.getKey().code(),
-                        "label", entry.getKey().label(),
-                        "count", entry.getValue()
-                ))
-                .sorted(Comparator.comparingLong(entry -> -((Number) entry.get("count")).longValue()))
-                .toList());
-        payload.put("topSignals", sortedEvents.stream().limit(4).map(EventSignal::toMap).toList());
-        payload.put("modules", List.of(
-                Map.of("title", "事件雷达", "description", "抓官方披露、公司公告、交易所公告与日历型事件。"),
-                Map.of("title", "评分引擎", "description", "给出方向、胜率、时效性、风险点与适合玩法。"),
-                Map.of("title", "研究工作台", "description", "支持自选股、提醒、复盘、模板化研究。")
-        ));
-        payload.put("plans", List.of(
-                plan("Free", "延迟事件流", "基础事件列表、有限提醒、少量历史样本"),
-                plan("Pro", "实时提醒", "实时事件、评分、筛选、历史复盘、邮件/Telegram 通知"),
-                plan("Desk", "团队与 API", "多席位、Webhook、CSV/JSON 导出、白标与协作")
-        ));
-        return payload;
-    }
-
-    public Map<String, Object> getEvents(Map<String, String> filters) {
-        String marketFilter = normalize(filters.get("market"));
-        String categoryFilter = normalize(filters.get("category"));
-        String ratingFilter = normalize(filters.get("rating"));
-        String query = normalize(filters.get("query"));
-        String sortBy = normalize(filters.get("sortBy"));
-        String sortDir = normalize(filters.get("sortDir"));
-        int limit = parseBoundedInt(filters.get("limit"), 20, 1, 100, "limit");
-        int offset = parseBoundedInt(filters.get("offset"), 0, 0, Integer.MAX_VALUE, "offset");
-
-        Comparator<EventSignal> comparator = buildEventComparator(sortBy, sortDir);
-        List<EventSignal> filteredEvents = events.stream()
-                .filter(event -> marketFilter == null || "ALL".equalsIgnoreCase(marketFilter) || event.market().code().equalsIgnoreCase(marketFilter))
-                .filter(event -> categoryFilter == null || "ALL".equalsIgnoreCase(categoryFilter) || event.category().code().equalsIgnoreCase(categoryFilter))
-                .filter(event -> ratingFilter == null || "ALL".equalsIgnoreCase(ratingFilter) || event.scoreBreakdown().rating().code().equalsIgnoreCase(ratingFilter))
-                .filter(event -> query == null || containsIgnoreCase(event.companyName(), query)
-                        || containsIgnoreCase(event.ticker(), query)
-                        || containsIgnoreCase(event.eventType(), query)
-                        || containsIgnoreCase(event.summary(), query))
-                .sorted(comparator)
-                .toList();
-
-        int total = filteredEvents.size();
-        int fromIndex = Math.min(offset, total);
-        int toIndex = Math.min(fromIndex + limit, total);
-        List<Map<String, Object>> items = filteredEvents.subList(fromIndex, toIndex).stream()
-                .map(EventSignal::toMap)
-                .toList();
-
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("items", items);
-        payload.put("total", total);
-        payload.put("paging", Map.of(
-                "limit", limit,
-                "offset", offset,
-                "returned", items.size(),
-                "hasNext", toIndex < total
-        ));
-        payload.put("sort", Map.of(
-                "sortBy", resolveSortBy(sortBy),
-                "sortDir", resolveSortDir(sortDir)
-        ));
-        payload.put("facets", Map.of(
-                "markets", List.of(
-                        option("ALL", "全部市场"),
-                        option("US", "美国"),
-                        option("JP", "日本"),
-                        option("CN", "中国"),
-                        option("HK", "香港")
-                ),
-                "categories", List.of(
-                        option("ALL", "全部类型"),
-                        option(EventCategory.M_AND_A.code(), EventCategory.M_AND_A.label()),
-                        option(EventCategory.BUYBACK.code(), EventCategory.BUYBACK.label()),
-                        option(EventCategory.EARNINGS.code(), EventCategory.EARNINGS.label()),
-                        option(EventCategory.DIVIDEND.code(), EventCategory.DIVIDEND.label()),
-                        option(EventCategory.FUNDRAISING.code(), EventCategory.FUNDRAISING.label()),
-                        option(EventCategory.SHAREHOLDER.code(), EventCategory.SHAREHOLDER.label()),
-                        option(EventCategory.SUSPENSION.code(), EventCategory.SUSPENSION.label()),
-                        option(EventCategory.REGULATORY.code(), EventCategory.REGULATORY.label()),
-                        option(EventCategory.POLICY.code(), EventCategory.POLICY.label())
-                ),
-                "ratings", List.of(
-                        option("ALL", "全部等级"),
-                        option("A", "A 级"),
-                        option("B", "B 级"),
-                        option("C", "C 级"),
-                        option("D", "D 级")
-                )
-        ));
-        return payload;
-    }
-
-    public Optional<Map<String, Object>> getEventDetail(String eventId) {
-        return events.stream()
-                .filter(event -> event.id().equalsIgnoreCase(eventId))
-                .findFirst()
-                .map(EventSignal::toMap);
-    }
-
-    public Map<String, Object> getCalendar() {
-        return Map.of(
-                "title", "关键事件日历",
-                "today", LocalDate.parse("2026-03-17").toString(),
-                "items", calendarItems.stream().map(CalendarItem::toMap).toList()
-        );
-    }
-
-    public Map<String, Object> getWatchlist() {
-        return Map.of(
-                "title", "研究工作台 / 自选股",
-                "items", watchlistItems.stream().map(WatchlistItem::toMap).toList()
-        );
-    }
-
-    public Map<String, Object> getBrief() {
-        return Map.of(
-                "title", "每日事件简报",
-                "date", "2026-03-17",
-                "sections", List.of(
-                        Map.of(
-                                "title", "今日主线",
-                                "bullets", List.of(
-                                        "日本回购与股东回报主题继续是最容易标准化评分的高质量样本。",
-                                        "美股盘前指引上修类 8-K 仍是速度价值最高的入口。",
-                                        "中国可转债强赎更适合规则提醒，不适合简单喊单。"
-                                )
-                        ),
-                        Map.of(
-                                "title", "高优先级提醒",
-                                "bullets", List.of(
-                                        "NQST 电话会需要确认订单提前确认是否具备可持续性。",
-                                        "JadeLink 私有化需跟踪融资安排与法院会议门槛。",
-                                        "云维新材异动公告后更偏向风险降温而非继续追涨。"
-                                )
-                        )
-                )
-        );
-    }
-
-    public Map<String, Object> getAlerts() {
-        return Map.of(
-                "channels", List.of(
-                        Map.of("name", "Email", "description", "适合每日摘要和盘前提醒"),
-                        Map.of("name", "Telegram", "description", "适合实时事件推送"),
-                        Map.of("name", "企业微信", "description", "适合团队值班与合规留痕"),
-                        Map.of("name", "Discord", "description", "适合交易社区协作"),
-                        Map.of("name", "Browser Push", "description", "适合网页端即刻提醒")
-                ),
-                "rules", List.of(
-                        "按市场提醒：US / JP / CN / HK",
-                        "按事件类型提醒：回购、并购、财报、可转债等",
-                        "按评分阈值提醒：例如总分 >= 80",
-                        "按股票或关键词提醒：如 PBR、special dividend、13D"
-                )
-        );
-    }
-
-    public Map<String, Object> getTemplates() {
-        return Map.of(
-                "title", "策略模板库",
-                "items", strategyTemplates.stream().map(StrategyTemplate::toMap).toList()
-        );
-    }
-
-    private Map<String, Object> marketCard(Market market, String focus) {
-        List<EventSignal> marketEvents = events.stream()
-                .filter(event -> event.market() == market)
-                .toList();
-        int averageScore = (int) Math.round(marketEvents.stream()
-                .mapToInt(event -> event.scoreBreakdown().total())
-                .average()
-                .orElse(0));
-        int highPriority = (int) marketEvents.stream().filter(event -> event.scoreBreakdown().total() >= 72).count();
-        int tradable = (int) marketEvents.stream().filter(event -> event.scoreBreakdown().total() >= 80).count();
-        return Map.of(
-                "market", market.code(),
-                "label", market.label(),
-                "focus", focus,
-                "todayEvents", marketEvents.size(),
-                "highPriority", highPriority,
-                "tradableWindow", tradable,
-                "averageScore", averageScore
-        );
-    }
-
-    private Map<String, Object> metric(String label, int value, String note) {
-        return Map.of("label", label, "value", value, "note", note);
-    }
-
-    private Map<String, Object> plan(String tier, String title, String description) {
-        return Map.of("tier", tier, "title", title, "description", description);
-    }
-
-    private Map<String, Object> option(String code, String label) {
-        return Map.of("code", code, "label", label);
-    }
-
-    private boolean containsIgnoreCase(String source, String query) {
-        return source.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT));
-    }
-
-    private String normalize(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        return value.trim();
-    }
-
-    private Comparator<EventSignal> buildEventComparator(String sortBy, String sortDir) {
-        Comparator<EventSignal> comparator;
-        String resolvedSortBy = resolveSortBy(sortBy);
-        String resolvedSortDir = resolveSortDir(sortDir);
-
-        if ("time".equalsIgnoreCase(resolvedSortBy)) {
-            comparator = Comparator.comparing(EventSignal::publishedAt);
-        } else {
-            comparator = Comparator.comparingInt((EventSignal event) -> event.scoreBreakdown().total())
+/** Read side of the product. Every query goes through {@link #visibleEvents}, which applies the plan's limits. */
+public class PlatformService implements AutoCloseable {
+    private static final Duration DAY = Duration.ofDays(1);
+    private static final Comparator<EventSignal> BY_SCORE =
+            Comparator.comparingInt((EventSignal event) -> event.scoreBreakdown().total())
                     .thenComparing(EventSignal::publishedAt);
-        }
 
-        if ("desc".equalsIgnoreCase(resolvedSortDir)) {
-            comparator = comparator.reversed();
+    private final Clock clock;
+    private final EventHistoryStore store;
+    private final IngestionService ingestion;
+    private final List<String> activeCollectors;
+    private final List<Market> activeMarkets;
+
+    public PlatformService(AppConfig config, Clock clock) {
+        this.clock = clock;
+        this.activeCollectors = config.list("EVENT_ALPHA_COLLECTORS", SourceLicences.DEFAULT_COLLECTORS);
+        List<ExternalEventCollector> collectors = activeCollectors.stream()
+                .map(name -> collector(name, config, clock))
+                .toList();
+        this.activeMarkets = Stream.of(Market.values())
+                .filter(market -> activeCollectors.contains(collectorOf(market)))
+                .toList();
+        this.store = new EventHistoryStore(config.storageDir(), clock);
+        try {
+            LegacySnapshotImporter.importAll(store, LegacySnapshotImporter.snapshotFiles(config.storageDir()));
+            store.reclassify();
+        } catch (IOException | RuntimeException exception) {
+            store.close();
+            throw new IllegalStateException("Cannot prepare event history: " + exception.getMessage(), exception);
         }
-        return comparator;
+        this.ingestion = new IngestionService(collectors, store, config);
     }
 
-    private int parseBoundedInt(String raw, int fallback, int min, int max, String field) {
-        if (raw == null || raw.isBlank()) {
+    private static ExternalEventCollector collector(String name, AppConfig config, Clock clock) {
+        return switch (name) {
+            case "sec" -> new SecEdgarAtomCollector(config, clock);
+            case "jpx" -> new JpxTdnetCollector(config);
+            case "cninfo" -> new CninfoAnnouncementCollector(config, clock);
+            case "hkex" -> throw new IllegalStateException(
+                    "HKEXnews 的条款禁止程序抓取，采集器已移除。取得数据授权后需要接入授权接口。");
+            default -> throw new IllegalStateException("EVENT_ALPHA_COLLECTORS: unknown source " + name);
+        };
+    }
+
+    private static String collectorOf(Market market) {
+        return switch (market) {
+            case US -> "sec";
+            case JP -> "jpx";
+            case CN -> "cninfo";
+            case HK -> "hkex";
+        };
+    }
+
+    public void start() {
+        ingestion.start();
+    }
+
+    @Override
+    public void close() {
+        ingestion.stop();
+        store.close();
+    }
+
+    /** Events the plan may see now: enabled sources, past the plan's delay, inside its history length. */
+    public List<EventSignal> visibleEvents(PlanTier tier) {
+        Instant now = clock.instant();
+        Instant newest = tier.delay().isZero() ? Instant.MAX : now.minus(tier.delay());
+        Instant oldest = now.atZone(ZoneOffset.UTC).minusMonths(tier.historyMonths()).toInstant();
+        return store.latestEvents().stream()
+                .filter(event -> activeCollectors.contains(event.raw().collector()))
+                .filter(event -> !event.publishedAt().isAfter(newest) && !event.publishedAt().isBefore(oldest))
+                .toList();
+    }
+
+    public static Map<String, Object> toCard(EventSignal event, PlanTier tier) {
+        Map<String, Object> card = event.toMap();
+        if (!tier.paid()) {
+            Map<String, Object> score = new LinkedHashMap<>(Json.map(card.get("score")));
+            score.keySet().removeAll(List.of("impact", "certainty", "urgency", "directionClarity"));
+            score.put("locked", true);
+            card.put("score", score);
+        }
+        return card;
+    }
+
+    public Map<String, Object> dashboard(PlanTier tier) {
+        List<EventSignal> events = visibleEvents(tier);
+        Instant dayAgo = clock.instant().minus(DAY);
+        List<EventSignal> today = events.stream().filter(event -> event.publishedAt().isAfter(dayAgo)).toList();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("generatedAt", clock.instant().toString());
+        payload.put("tier", tier.code());
+        payload.put("delayMinutes", tier.delay().toMinutes());
+        payload.put("defaultAlertThreshold", Rating.DEFAULT_ALERT_THRESHOLD);
+        payload.put("complianceNote", "公开披露信息的整理与检索，不构成投资建议。");
+        // Shown only once they are computed from licensed prices and recorded outcomes.
+        payload.put("features", Map.of("valuation", false, "trend", false, "performance", false));
+        payload.put("stats", Map.of(
+                "last24h", today.size(),
+                "highPriority24h", countHighPriority(today),
+                "manualReview24h", today.stream().filter(event -> event.classification().manualReview()).count(),
+                "totalVisible", events.size()));
+        payload.put("marketCards", activeMarkets.stream().map(market -> marketCard(market, events, dayAgo)).toList());
+        payload.put("categoryBreakdown", categoryCounts(today));
+        payload.put("facets", facets());
+        return payload;
+    }
+
+    private static long countHighPriority(List<EventSignal> events) {
+        return events.stream()
+                .filter(event -> event.scoreBreakdown().total() >= Rating.DEFAULT_ALERT_THRESHOLD)
+                .count();
+    }
+
+    private static Map<String, Object> marketCard(Market market, List<EventSignal> events, Instant dayAgo) {
+        List<EventSignal> inMarket = events.stream().filter(event -> event.market() == market).toList();
+        List<EventSignal> recent = inMarket.stream().filter(event -> event.publishedAt().isAfter(dayAgo)).toList();
+        Map<String, Object> card = new LinkedHashMap<>();
+        card.put("market", market.code());
+        card.put("label", market.label());
+        card.put("source", market.source());
+        card.put("last24h", recent.size());
+        card.put("highPriority24h", countHighPriority(recent));
+        card.put("lastPublishedAt", inMarket.stream().map(EventSignal::publishedAt).max(Comparator.naturalOrder())
+                .map(Instant::toString).orElse(null));
+        return card;
+    }
+
+    private static List<Map<String, Object>> categoryCounts(List<EventSignal> events) {
+        Map<EventCategory, Long> counts = events.stream()
+                .collect(Collectors.groupingBy(EventSignal::category, Collectors.counting()));
+        return counts.entrySet().stream()
+                .sorted(Map.Entry.<EventCategory, Long>comparingByValue().reversed())
+                .map(entry -> Map.<String, Object>of("code", entry.getKey().code(), "label", entry.getKey().label(),
+                        "count", entry.getValue()))
+                .toList();
+    }
+
+    private Map<String, Object> facets() {
+        Function<String[], Map<String, Object>> option = pair -> Map.of("code", pair[0], "label", pair[1]);
+        List<Map<String, Object>> markets = new ArrayList<>(List.of(option.apply(new String[]{"ALL", "全部市场"})));
+        activeMarkets.forEach(market -> markets.add(option.apply(new String[]{market.code(), market.label()})));
+        List<Map<String, Object>> categories = new ArrayList<>(List.of(option.apply(new String[]{"ALL", "全部类型"})));
+        for (EventCategory category : EventCategory.values()) {
+            categories.add(option.apply(new String[]{category.code(), category.label()}));
+        }
+        List<Map<String, Object>> ratings = new ArrayList<>(List.of(option.apply(new String[]{"ALL", "全部优先级"})));
+        for (Rating rating : Rating.values()) {
+            ratings.add(option.apply(new String[]{rating.code(), rating.code() + " " + rating.action()}));
+        }
+        return Map.of("markets", markets, "categories", categories, "ratings", ratings);
+    }
+
+    public Map<String, Object> events(Map<String, String> filters, PlanTier tier) {
+        String market = filter(filters, "market");
+        String category = filter(filters, "category");
+        String rating = filter(filters, "rating");
+        String query = filter(filters, "query");
+        LocalDate dateFrom = date(filters, "dateFrom");
+        LocalDate dateTo = date(filters, "dateTo");
+        String sortBy = choice(filters, "sortBy", "time", List.of("time", "score", "opportunity"));
+        String sortDir = choice(filters, "sortDir", "desc", List.of("desc", "asc"));
+        int limit = bounded(filters, "limit", 20, 1, 100);
+        int offset = bounded(filters, "offset", 0, 0, Integer.MAX_VALUE - 100);
+
+        Comparator<EventSignal> order = "time".equals(sortBy)
+                ? Comparator.comparing(EventSignal::publishedAt).thenComparing(EventSignal::id)
+                : BY_SCORE.thenComparing(EventSignal::id);
+        List<EventSignal> matches = visibleEvents(tier).stream()
+                .filter(event -> market == null || event.market().code().equalsIgnoreCase(market))
+                .filter(event -> category == null || event.category().code().equalsIgnoreCase(category))
+                .filter(event -> rating == null || event.scoreBreakdown().rating().code().equalsIgnoreCase(rating))
+                .filter(event -> query == null || matchesText(event, query))
+                .filter(event -> dateFrom == null || !localDate(event).isBefore(dateFrom))
+                .filter(event -> dateTo == null || !localDate(event).isAfter(dateTo))
+                .sorted("desc".equals(sortDir) ? order.reversed() : order)
+                .toList();
+        int from = Math.min(offset, matches.size());
+        int to = Math.min(from + limit, matches.size());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tier", tier.code());
+        payload.put("delayMinutes", tier.delay().toMinutes());
+        payload.put("items", matches.subList(from, to).stream().map(event -> toCard(event, tier)).toList());
+        payload.put("total", matches.size());
+        payload.put("paging", Map.of("limit", limit, "offset", offset, "returned", to - from, "hasNext", to < matches.size()));
+        payload.put("sort", Map.of("sortBy", sortBy, "sortDir", sortDir));
+        return payload;
+    }
+
+    /** Trading days are local to the market, so an event belongs to its market's calendar date. */
+    private static LocalDate localDate(EventSignal event) {
+        return event.publishedAt().atZone(event.market().zone()).toLocalDate();
+    }
+
+    public static boolean matchesText(EventSignal event, String query) {
+        String needle = query.toLowerCase(Locale.ROOT);
+        return Stream.of(event.ticker(), event.companyName(), event.title(), event.classification().label(),
+                        event.raw().summary(), event.raw().relatedParty())
+                .anyMatch(text -> text.toLowerCase(Locale.ROOT).contains(needle));
+    }
+
+    /** Every event from the enabled sources, for background work and reviewers only. */
+    public List<EventSignal> allEvents() {
+        return store.latestEvents().stream()
+                .filter(event -> activeCollectors.contains(event.raw().collector())).toList();
+    }
+
+    public List<String> activeCollectors() {
+        return activeCollectors;
+    }
+
+    /** Publication time of the oldest stored event, so that plans do not promise history that is not there yet. */
+    public String historyStart() {
+        return allEvents().stream().map(EventSignal::publishedAt).min(Comparator.naturalOrder())
+                .map(Instant::toString).orElse(null);
+    }
+
+    public Optional<EventSignal> visibleEvent(String id, PlanTier tier) {
+        return visibleEvents(tier).stream().filter(event -> event.id().equals(id)).findFirst();
+    }
+
+    /** All stored versions of one event, oldest first. */
+    public List<EventSignal> history(String id) {
+        try {
+            return store.versions(id);
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+    }
+
+    public List<Map<String, Object>> versions(String id) throws IOException {
+        return store.versions(id).stream().map(EventSignal::toMap).toList();
+    }
+
+    /** Counts for each day of a month plus that month's most significant events. */
+    public Map<String, Object> calendar(String rawMonth, PlanTier tier) {
+        YearMonth month;
+        try {
+            month = rawMonth == null || rawMonth.isBlank()
+                    ? YearMonth.from(clock.instant().atZone(ZoneOffset.UTC)) : YearMonth.parse(rawMonth);
+        } catch (DateTimeException exception) {
+            throw new IllegalArgumentException("month must look like 2026-12");
+        }
+        TreeMap<LocalDate, List<EventSignal>> byDay = visibleEvents(tier).stream()
+                .filter(event -> YearMonth.from(localDate(event)).equals(month))
+                .collect(Collectors.groupingBy(PlatformService::localDate, TreeMap::new, Collectors.toList()));
+        List<Map<String, Object>> days = byDay.entrySet().stream().map(entry -> {
+            Map<String, Object> day = new LinkedHashMap<>();
+            day.put("date", entry.getKey().toString());
+            day.put("total", entry.getValue().size());
+            day.put("highPriority", countHighPriority(entry.getValue()));
+            day.put("items", entry.getValue().stream().sorted(BY_SCORE.reversed()).limit(12)
+                    .map(event -> toCard(event, tier)).toList());
+            return day;
+        }).toList();
+        return Map.of("month", month.toString(), "days", days, "dateBasis", "按公告发布日（各市场当地时间）");
+    }
+
+    public Map<String, Object> brief(PlanTier tier) {
+        Instant now = clock.instant();
+        List<EventSignal> recent = visibleEvents(tier).stream()
+                .filter(event -> event.publishedAt().isAfter(now.minus(DAY)))
+                .toList();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("from", now.minus(DAY).toString());
+        payload.put("to", now.toString());
+        payload.put("total", recent.size());
+        payload.put("highPriority", countHighPriority(recent));
+        payload.put("categories", categoryCounts(recent));
+        payload.put("sections", activeMarkets.stream().map(market -> {
+            List<EventSignal> inMarket = recent.stream().filter(event -> event.market() == market).toList();
+            Map<String, Object> section = new LinkedHashMap<>();
+            section.put("market", market.code());
+            section.put("label", market.label());
+            section.put("total", inMarket.size());
+            section.put("items", inMarket.stream().sorted(BY_SCORE.reversed()).limit(5)
+                    .map(event -> toCard(event, tier)).toList());
+            return section;
+        }).toList());
+        return payload;
+    }
+
+    public Map<String, Object> templates() {
+        return Map.of("items", List.of(
+                new StrategyTemplate("tpl-buyback", "回购公告研究清单", "适用于日股与美股的回购事件，重点核对执行进度与注销安排。",
+                        List.of(Market.JP, Market.US), "回购金额、比例和期限明确，并说明资金来源。",
+                        "公告后长期不执行，或上限明显低于流通盘的常见水平。", "宣布回购不等于一定买满上限。"),
+                new StrategyTemplate("tpl-mna", "并购与要约价差清单", "核心是判断完成概率与剩余价差，配合套利计算器使用。",
+                        List.of(Market.US, Market.JP), "对价形式、资金来源、审批条件和预计完成日明确。",
+                        "融资条件变化、反垄断阻碍，或重要股东反对。", "交易失败时的回撤通常大于剩余价差。"),
+                new StrategyTemplate("tpl-cb", "可转债赎回规则清单", "适用于 A 股可转债赎回和转股价调整的条款核对。",
+                        List.of(Market.CN), "赎回条款已触发，最后转股日和赎回价格明确。",
+                        "公司公告不行使赎回权，或调整条款。", "错过最后转股日可能按赎回价结算。")
+        ).stream().map(StrategyTemplate::toMap).toList());
+    }
+
+    public Map<String, Object> ingestionStatus() {
+        Map<String, Object> payload = new LinkedHashMap<>(ingestion.status());
+        payload.put("history", store.stats());
+        payload.put("sourceCatalog", sourceCatalog());
+        return payload;
+    }
+
+    public Map<String, Object> refreshIngestion() {
+        ingestion.requestRefresh();
+        return ingestionStatus();
+    }
+
+    public List<Map<String, Object>> sourceCatalog() {
+        return List.of(
+                source("US", "sec", "SEC EDGAR", "免费使用，需在请求中写明真实联系方式", "allowed",
+                        List.of("8-K", "13D", "要约收购", "私有化", "并购委托书"), "https://www.sec.gov/edgar/search/"),
+                source("JP", "jpx", "JPX TDnet", "仅限内部试用；收费前需改用官方 TDnet API", "licence_needed",
+                        List.of("适时披露（英文）"), "https://www.jpx.co.jp/english/listing/disclosure/index.html"),
+                source("CN", "cninfo", "巨潮资讯（深市）", "取得书面授权前不进入收费版", "licence_needed",
+                        List.of("深市公告"), "https://www.cninfo.com.cn/"),
+                source("HK", "hkex", "HKEXnews", "条款禁止程序抓取，已停用", "prohibited",
+                        List.of(), "https://www.hkexnews.hk/")
+        );
+    }
+
+    private Map<String, Object> source(String market, String collector, String name, String licence, String licenceStatus,
+                                       List<String> coverage, String url) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("market", market);
+        row.put("collector", collector);
+        row.put("name", name);
+        row.put("enabled", activeCollectors.contains(collector));
+        row.put("licence", licence);
+        row.put("licenceStatus", licenceStatus);
+        row.put("coverage", coverage);
+        row.put("url", url);
+        return row;
+    }
+
+    private static String filter(Map<String, String> filters, String name) {
+        String value = Json.text(filters.get(name));
+        return value == null || "ALL".equalsIgnoreCase(value) ? null : value;
+    }
+
+    private static LocalDate date(Map<String, String> filters, String name) {
+        String value = Json.text(filters.get(name));
+        try {
+            return value == null ? null : LocalDate.parse(value);
+        } catch (DateTimeException exception) {
+            throw new IllegalArgumentException(name + " must look like 2026-12-28");
+        }
+    }
+
+    private static String choice(Map<String, String> filters, String name, String fallback, List<String> allowed) {
+        String value = Json.text(filters.get(name), fallback).toLowerCase(Locale.ROOT);
+        if (!allowed.contains(value)) {
+            throw new IllegalArgumentException(name + " must be one of " + allowed);
+        }
+        return value;
+    }
+
+    private static int bounded(Map<String, String> filters, String name, int fallback, int min, int max) {
+        String value = Json.text(filters.get(name));
+        if (value == null) {
             return fallback;
         }
-        int parsed;
-        try {
-            parsed = Integer.parseInt(raw.trim());
-        } catch (NumberFormatException exception) {
-            throw new IllegalArgumentException(field + " must be an integer");
-        }
+        int parsed = Json.integer(value, Integer.MIN_VALUE);
         if (parsed < min || parsed > max) {
-            throw new IllegalArgumentException(field + " must be between " + min + " and " + max);
+            throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
         }
         return parsed;
-    }
-
-    private String resolveSortBy(String sortBy) {
-        if (sortBy == null) {
-            return "score";
-        }
-        if ("score".equalsIgnoreCase(sortBy) || "time".equalsIgnoreCase(sortBy)) {
-            return sortBy.toLowerCase(Locale.ROOT);
-        }
-        throw new IllegalArgumentException("sortBy must be score or time");
-    }
-
-    private String resolveSortDir(String sortDir) {
-        if (sortDir == null) {
-            return "desc";
-        }
-        if ("asc".equalsIgnoreCase(sortDir) || "desc".equalsIgnoreCase(sortDir)) {
-            return sortDir.toLowerCase(Locale.ROOT);
-        }
-        throw new IllegalArgumentException("sortDir must be asc or desc");
     }
 }

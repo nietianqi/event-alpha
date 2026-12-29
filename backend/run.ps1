@@ -12,4 +12,4 @@ if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-java -cp $outputDir com.eventalpha.Application
+java --add-opens=java.base/sun.nio.ch=ALL-UNNAMED -cp $outputDir com.eventalpha.Application

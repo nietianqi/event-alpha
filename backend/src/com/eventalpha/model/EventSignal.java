@@ -1,166 +1,115 @@
 package com.eventalpha.model;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-public class EventSignal {
-    private final String id;
-    private final Market market;
-    private final String ticker;
-    private final String companyName;
-    private final String eventType;
-    private final EventCategory category;
-    private final Instant publishedAt;
-    private final String sourceName;
-    private final String sourceUrl;
-    private final String summary;
-    private final Direction direction;
-    private final double confidence;
-    private final List<String> riskTags;
-    private final boolean manualReview;
-    private final String timeSensitivity;
-    private final String tradingWindow;
-    private final List<String> suitableActions;
-    private final ScoreBreakdown scoreBreakdown;
-    private final int winRate;
-    private final int sampleSize;
-    private final double averageReturnT3;
-    private final double maxDrawdown;
-    private final List<Map<String, Object>> timeline;
-    private final List<Map<String, Object>> similarCases;
-    private final Map<String, String> translations;
-
-    public EventSignal(
-            String id,
-            Market market,
-            String ticker,
-            String companyName,
-            String eventType,
-            EventCategory category,
-            Instant publishedAt,
-            String sourceName,
-            String sourceUrl,
-            String summary,
-            Direction direction,
-            double confidence,
-            List<String> riskTags,
-            boolean manualReview,
-            String timeSensitivity,
-            String tradingWindow,
-            List<String> suitableActions,
-            ScoreBreakdown scoreBreakdown,
-            int winRate,
-            int sampleSize,
-            double averageReturnT3,
-            double maxDrawdown,
-            List<Map<String, Object>> timeline,
-            List<Map<String, Object>> similarCases,
-            Map<String, String> translations
-    ) {
-        this.id = id;
-        this.market = market;
-        this.ticker = ticker;
-        this.companyName = companyName;
-        this.eventType = eventType;
-        this.category = category;
-        this.publishedAt = publishedAt;
-        this.sourceName = sourceName;
-        this.sourceUrl = sourceUrl;
-        this.summary = summary;
-        this.direction = direction;
-        this.confidence = confidence;
-        this.riskTags = riskTags;
-        this.manualReview = manualReview;
-        this.timeSensitivity = timeSensitivity;
-        this.tradingWindow = tradingWindow;
-        this.suitableActions = suitableActions;
-        this.scoreBreakdown = scoreBreakdown;
-        this.winRate = winRate;
-        this.sampleSize = sampleSize;
-        this.averageReturnT3 = averageReturnT3;
-        this.maxDrawdown = maxDrawdown;
-        this.timeline = timeline;
-        this.similarCases = similarCases;
-        this.translations = translations;
-    }
-
-    public String id() {
-        return id;
-    }
+/** One version of an event: the captured disclosure, its classification, and when we recorded it. */
+public record EventSignal(
+        String id,
+        RawDisclosure raw,
+        Classification classification,
+        ScoreBreakdown scoreBreakdown,
+        int version,
+        Instant firstSeenAt,
+        String firstSeenBasis,
+        Instant recordedAt,
+        String revisionReason,
+        String contentHash
+) {
+    /** The event was collected live, so firstSeenAt is the real first capture time. */
+    public static final String BASIS_LIVE = "live";
+    /** The event came from an old snapshot file, so firstSeenAt is only the snapshot's save time. */
+    public static final String BASIS_LEGACY = "legacy_snapshot";
 
     public Market market() {
-        return market;
+        return raw.market();
     }
 
     public EventCategory category() {
-        return category;
+        return classification.category();
     }
 
     public String ticker() {
-        return ticker;
+        return raw.ticker();
     }
 
     public String companyName() {
-        return companyName;
+        return raw.companyName();
     }
 
-    public String eventType() {
-        return eventType;
+    public String title() {
+        return raw.title();
     }
 
     public Instant publishedAt() {
-        return publishedAt;
-    }
-
-    public ScoreBreakdown scoreBreakdown() {
-        return scoreBreakdown;
-    }
-
-    public String summary() {
-        return summary;
+        return raw.publishedAt();
     }
 
     public Map<String, Object> toMap() {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("id", id);
         payload.put("market", Map.of(
-                "code", market.code(),
-                "label", market.label(),
-                "source", market.source()
+                "code", market().code(),
+                "label", market().label(),
+                "source", market().source()
         ));
-        payload.put("ticker", ticker);
-        payload.put("companyName", companyName);
-        payload.put("eventType", eventType);
-        payload.put("category", Map.of(
-                "code", category.code(),
-                "label", category.label()
-        ));
-        payload.put("publishedAt", publishedAt.toString());
-        payload.put("sourceName", sourceName);
-        payload.put("sourceUrl", sourceUrl);
-        payload.put("summary", summary);
+        payload.put("ticker", ticker());
+        payload.put("companyName", companyName());
+        payload.put("eventType", title());
+        payload.put("eventLabel", classification.label());
+        payload.put("category", Map.of("code", category().code(), "label", category().label()));
+        payload.put("publishedAt", publishedAt().toString());
+        payload.put("firstSeenAt", firstSeenAt.toString());
+        payload.put("firstSeenBasis", firstSeenBasis);
+        payload.put("version", version);
+        payload.put("revisionReason", revisionReason);
+        payload.put("recordedAt", recordedAt.toString());
+        payload.put("contentHash", contentHash);
+        payload.put("classifierVersion", classification.classifierVersion());
+        payload.put("sourceName", raw.sourceName());
+        payload.put("sourceUrl", raw.sourceUrl());
+        payload.put("formType", raw.formType());
+        payload.put("itemCodes", raw.itemCodes());
+        payload.put("relatedParty", raw.relatedParty());
+        payload.put("summary", raw.summary());
         payload.put("direction", Map.of(
-                "code", direction.code(),
-                "label", direction.label()
+                "code", classification.direction().code(),
+                "label", classification.direction().label()
         ));
-        payload.put("confidence", confidence);
-        payload.put("riskTags", riskTags);
-        payload.put("manualReview", manualReview);
-        payload.put("timeSensitivity", timeSensitivity);
-        payload.put("tradingWindow", tradingWindow);
-        payload.put("suitableActions", suitableActions);
+        payload.put("confidence", classification.confidence());
+        payload.put("manualReview", classification.manualReview());
+        payload.put("correction", classification.correction());
+        payload.put("riskTags", riskTags());
         payload.put("score", scoreBreakdown.toMap());
-        payload.put("historical", Map.of(
-                "winRate", winRate,
-                "sampleSize", sampleSize,
-                "averageReturnT3", averageReturnT3,
-                "maxDrawdown", maxDrawdown
-        ));
-        payload.put("timeline", timeline);
-        payload.put("similarCases", similarCases);
-        payload.put("translations", translations);
+        payload.put("timeline", timeline());
         return payload;
+    }
+
+    private List<String> riskTags() {
+        List<String> tags = new ArrayList<>();
+        if (classification.correction()) {
+            tags.add("更正公告");
+        }
+        if (classification.manualReview()) {
+            tags.add("待人工复核");
+        }
+        if (ticker().startsWith("CIK")) {
+            tags.add("无匹配股票代码");
+        }
+        return tags;
+    }
+
+    private List<Map<String, Object>> timeline() {
+        List<Map<String, Object>> items = new ArrayList<>();
+        items.add(Map.of("time", publishedAt().toString(), "label", "官方发布"));
+        items.add(Map.of("time", firstSeenAt.toString(), "label",
+                BASIS_LIVE.equals(firstSeenBasis) ? "本平台首次采集" : "从旧快照导入（快照保存时间）"));
+        if (version > 1) {
+            items.add(Map.of("time", recordedAt.toString(), "label", "更新为第 " + version + " 版"));
+        }
+        return items;
     }
 }

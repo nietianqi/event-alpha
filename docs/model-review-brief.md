@@ -9,34 +9,42 @@ Event Alpha is an MVP for a cross-market event-driven research and alert platfor
 Current scope:
 - Java backend (JDK built-in `HttpServer`) serving JSON APIs.
 - React frontend (Vite) for dashboard, event feed, detail view, watchlist, and strategy templates.
-- Seed data only (no live exchange ingestion yet).
+- Multi-source automated ingestion + seed data merge.
 
 ## 2. What Changed in This Iteration
 
 Focus of this update:
-- Backend now supports event feed pagination and sorting.
-- Backend validates query parameters and returns `400` for invalid query input.
-- Frontend now supports:
-  - debounced query input,
-  - paging controls,
-  - sort controls,
-  - request cancellation and timeout handling.
-- Added this review brief to standardize external model review.
+- Added automated ingestion framework:
+  - `IngestionService` scheduler (startup + every 15 minutes)
+  - source collectors for SEC, JPX, HKEX, CNINFO
+- Added tiered user APIs:
+  - free endpoint with delayed + limited fields
+  - pro endpoint with key auth + full fields
+- Added ingestion status API for observability.
+- Preserved legacy internal APIs for frontend compatibility.
 
 ## 3. Review Goals
 
 Please review with priority on:
-1. Correctness: bugs, regressions, edge cases.
-2. API contract quality: paging/sorting/filter behavior consistency.
-3. Frontend state handling: race conditions, stale state, abort flow.
-4. Error handling quality: user-visible errors and backend responses.
-5. Maintainability: readability, complexity, coupling.
+1. Ingestion robustness: parser breakpoints, source downtime handling, dedupe stability.
+2. API tier boundary: free/pro field separation and auth checks.
+3. Backward compatibility: existing `/api/events` behavior after service refactor.
+4. Security and safety: key extraction, CORS headers, parameter validation.
+5. Maintainability: collector extensibility and parsing complexity.
 
 ## 4. Key Files to Review
 
 Backend:
 - `backend/src/com/eventalpha/api/EventAlphaServer.java`
+- `backend/src/com/eventalpha/api/ApiKeyRegistry.java`
 - `backend/src/com/eventalpha/data/PlatformService.java`
+- `backend/src/com/eventalpha/data/source/IngestionService.java`
+- `backend/src/com/eventalpha/data/source/SecEdgarAtomCollector.java`
+- `backend/src/com/eventalpha/data/source/JpxTdnetCollector.java`
+- `backend/src/com/eventalpha/data/source/HkexNewsJsonCollector.java`
+- `backend/src/com/eventalpha/data/source/CninfoAnnouncementCollector.java`
+- `backend/src/com/eventalpha/data/source/MiniJsonParser.java`
+- `backend/src/com/eventalpha/data/source/CollectorEventFactory.java`
 
 Frontend:
 - `frontend/src/App.jsx`
@@ -47,8 +55,11 @@ Frontend:
 
 ## 5. API Contract (Event Feed)
 
-Endpoint:
-- `GET /api/events`
+Endpoints:
+- `GET /api/events` (legacy/internal)
+- `GET /api/v1/public/events` (free tier)
+- `GET /api/v1/pro/events` (pro tier, API key required)
+- `GET /api/v1/ingestion/status`
 
 Supported query parameters:
 - `market`: `ALL | US | JP | CN | HK`
@@ -57,18 +68,16 @@ Supported query parameters:
 - `query`: free-text search on ticker/company/type/summary
 - `sortBy`: `score | time`
 - `sortDir`: `asc | desc`
-- `limit`: integer, range `[1, 100]`
+- `limit`: free max `20`, pro max `100`
 - `offset`: integer, range `[0, Integer.MAX_VALUE]`
 
-Response fields:
-- `items`: paged event list
-- `total`: total matched records before paging
-- `paging`: `{ limit, offset, returned, hasNext }`
-- `sort`: `{ sortBy, sortDir }`
-- `facets`: dropdown options for frontend filters
+Tier difference:
+- Free item: limited fields + delayed `publishedAt` + excludes `manualReview=true`.
+- Pro item: full `EventSignal` payload + near-realtime + includes manual review events.
 
 Validation behavior:
 - invalid query inputs should return `400` with `{ message, path }`
+- missing/invalid pro API key should return `401`
 
 ## 6. How to Run
 
@@ -115,6 +124,6 @@ If no issues are found, explicitly say:
 ## 8. Optional Deep Checks
 
 If time allows, also evaluate:
-- whether sort fallback rules are intuitive for end users,
-- whether pagination + selection behavior can confuse mobile users,
-- whether API error payloads should include a stable error code.
+- whether multi-source source-specific parsing should add per-source circuit-breakers,
+- whether event IDs should include source-native identifiers for replay safety,
+- whether per-key quota/rate-limit is needed before public rollout.

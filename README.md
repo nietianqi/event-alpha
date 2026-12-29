@@ -1,60 +1,23 @@
 # Event Alpha
 
-跨中美日港的事件驱动研究与预警平台 MVP。
+Cross-market event-driven research and alert platform MVP.
 
-## 技术栈
+## Stack
 
-- 后端：Java 17，基于 JDK 内置 `HttpServer`，零第三方依赖
-- 前端：React + Vite
-- 设计目标：支持手机、平板、桌面三端自适应
+- Backend: Java 17 (`HttpServer`, zero third-party dependencies)
+- Frontend: React + Vite
+- UX target: responsive for mobile, tablet, and desktop
 
-## 当前实现
+## Local run
 
-### 后端 API
-
-- `GET /api/health`
-- `GET /api/dashboard`
-- `GET /api/events`（支持 `limit / offset / sortBy / sortDir`）
-- `GET /api/events/{id}`
-- `GET /api/calendar`
-- `GET /api/watchlist`
-- `GET /api/brief`
-- `GET /api/alerts`
-- `GET /api/templates`
-
-### 前端页面
-
-- 首页 Hero 与合规定位
-- 四市场总览面板
-- 事件流筛选与详情页
-- 关键事件日历
-- 自选股 / 工作台
-- 每日简报
-- 提醒中心
-- 策略模板与会员分层
-
-## 本地运行
-
-### 1. 启动 Java 后端
-
-方式 A：直接运行批处理
+Backend (port 8080, needs JDK 17 or later):
 
 ```powershell
-backend\run.cmd
+cd backend
+.\run.ps1
 ```
 
-方式 B：手动编译运行
-
-```powershell
-$sourceFiles = Get-ChildItem -Path backend\src -Filter *.java -Recurse | Select-Object -ExpandProperty FullName
-New-Item -ItemType Directory -Force -Path backend\out | Out-Null
-javac -encoding UTF-8 -d backend\out $sourceFiles
-java -cp backend\out com.eventalpha.Application
-```
-
-默认端口：`8080`
-
-### 2. 启动 React 前端
+Frontend (port 5173, forwards `/api` to the backend):
 
 ```powershell
 cd frontend
@@ -62,31 +25,70 @@ npm.cmd install
 npm.cmd run dev
 ```
 
-默认端口：`5173`
+Backend tests (local stand-ins for SEC, Stripe and SMTP; temporary folders only):
 
-Vite 已配置代理到 `http://localhost:8080`。
-
-## 目录结构
-
-```text
-backend/
-  src/com/eventalpha/
-    api/
-    data/
-    model/
-frontend/
-  src/
-    components/
-    services/
-    styles/
+```powershell
+cd backend
+.\test.ps1
 ```
 
-## 说明
+Frontend tests (needs no install):
 
-- 当前版本使用内置样本数据，方便先验证产品结构、交互和筛选逻辑。
-- 数据源接口层已经按美国、日本、中国、香港四市场统一字段设计，后续可逐步接入 EDGAR、TDnet、HKEXnews、巨潮 / 交易所公告。
-- MVP 刻意避免个性化投资建议表达，定位为研究工具、事件雷达与提醒平台。
+```powershell
+cd frontend
+npm.cmd test
+```
 
-## 模型审阅文档
+Only one backend may use a storage folder at a time. A second one refuses to start.
 
-- 给其他模型审阅用的说明文档：`docs/model-review-brief.md`
+## Configuration
+
+Copy `backend/config.example.properties` to `backend/config.local.properties` (git-ignored) and fill it in.
+Environment variables with the same names win. Restart the backend after a change.
+
+- `EVENT_ALPHA_SEC_CONTACT`: company name and contact email. SEC may refuse requests without it.
+- `EVENT_ALPHA_SMTP_*`: mail server for sign-up codes. Without it, sign-up is closed.
+- `EVENT_ALPHA_DEBUG_CODE=true`: shows sign-up codes in the page. Development only.
+- `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`: both are needed before plans can be bought.
+- `EVENT_ALPHA_REVIEWERS`: emails of the accounts that may review extracted terms.
+- `EVENT_ALPHA_PUBLIC_URL`: the real https address of the site. Until it is set, search engines are kept out. See `docs/seo.md`.
+- `EVENT_ALPHA_PRICE_SOURCE`: name of the licensed price provider. Daily CSV files go in `backend/storage/prices/<market>/<ticker>.csv`; the index is `_INDEX.csv`. The columns are listed in the example file.
+- `EVENT_ALPHA_COLLECTORS`: `sec,jpx,cninfo` by default. With a live Stripe key the backend refuses to start while an unlicensed source is enabled.
+- `EVENT_ALPHA_LICENSED_SOURCES`: sources other than SEC with a written commercial licence, for example `jpx`.
+- `EVENT_ALPHA_SEC_BACKFILL_DAYS`: how many days the first run checks against the SEC daily index (default 7).
+
+## APIs
+
+The plan is decided on the server from the login token (`Authorization: Bearer <token>`) or API key. Guests get the free plan.
+
+- Data: `GET /api/dashboard`, `/api/events`, `/api/events/{id}`, `/api/events/{id}/versions` (paid), `/api/events/export` (paid), `/api/calendar?month=`, `/api/brief`, `/api/templates`
+- Data API: `GET /api/v1/public/events` (delayed), `GET /api/v1/pro/events` (`X-API-Key`, or a Desk login)
+- Sources: `GET /api/v1/ingestion/status`, `POST /api/v1/ingestion/refresh`, `GET /api/v1/sources/catalog`
+- Own rules (login): `GET|POST /api/v1/alerts/rules`, `POST /api/v1/alerts/rules/delete`, `GET|POST /api/v1/watchlist/rules`, `POST /api/v1/watchlist/rules/delete`
+- Notifications (login): `GET /api/v1/notifications`, `POST /api/v1/notifications/read`, `POST /api/v1/notifications/read-all`
+- Billing: `GET /api/v1/billing/plans`, `GET /api/v1/billing/orders`, `POST /api/v1/billing/checkout/start`, `POST /api/v1/billing/webhook/stripe`
+- Research: `GET /api/v1/deals`, `GET /api/v1/performance`
+- Email: `GET|POST /api/v1/email/settings`, `POST /api/v1/email/unsubscribe`
+- Review (reviewers): `GET|POST /api/v1/review/terms`, `GET|POST /api/v1/review/audit`, `POST /api/v1/review/audit/start`, `GET /api/v1/review/operations`
+- Pages for search engines (HTML): `GET /events`, `/events/{id}`, `/markets/{market}`, `/types/{type}`, `/stocks/{market}/{ticker}`, `/robots.txt`, `/sitemap.xml`
+- Accounts: `POST /api/auth/send-code`, `/register`, `/login`, `/logout`, `GET|POST /api/auth/me`
+- Operator: `GET /api/v1/metrics/funnel` (`X-Admin-Key`)
+
+POST bodies are JSON.
+
+## Docs
+
+- Business features + monetization, master doc (CN): `docs/business-model-and-feature-spec.md`
+- Search engine pages and launch steps (CN): `docs/seo.md`
+- Current state (single source of truth): `docs/CURRENT_STATE.md`
+- 30-day execution roadmap: `docs/roadmap-30-days-2026-03-18.md`
+- Model review brief: `docs/model-review-brief.md`
+- Business logic + API tier contract: `docs/business-logic-and-api.md`
+- Business + feature spec (CN): `docs/business-and-feature-spec.md`
+- Technical architecture (CN): `docs/technical-architecture.md`
+- AI collaboration protocol: `docs/ai-collaboration-protocol.md`
+- Today delivery roadmap: `docs/today-delivery-roadmap.md`
+- Competitive analysis + business upgrade: `docs/competitive-analysis-and-business-upgrade-2026-03-17.md`
+- Data sources + realtime + member API: `docs/data-sources-realtime-and-member-api.md`
+- Function + business handbook (CN): `docs/project-function-and-business-handbook-2026-03-18.md`
+- Technical handbook (CN): `docs/project-technical-handbook-2026-03-18.md`

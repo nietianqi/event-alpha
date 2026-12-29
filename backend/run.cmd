@@ -10,4 +10,4 @@ for /r src %%f in (*.java) do echo %%f>>"%SOURCES_FILE%"
 javac -encoding UTF-8 -d out @"%SOURCES_FILE%"
 if errorlevel 1 exit /b %errorlevel%
 
-java -cp out com.eventalpha.Application %*
+java --add-opens=java.base/sun.nio.ch=ALL-UNNAMED -cp out com.eventalpha.Application %*

@@ -2,3 +2,8 @@ backend/out/
 frontend/node_modules/
 frontend/dist/
 .server_pid
+backend/out-test/
+backend/config.local.properties
+backend/storage/
+backend/backend/
+.backup/
